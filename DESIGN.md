@@ -2,8 +2,8 @@
 
 План одобрен 2026-12-07 (окно удаления 30 дней, threadgate как ниже, крупные медиа — ссылкой, каталог на Pi `~/go-bsky-mstdn-crossposter`).
 
-Кросспостер Bluesky → Mastodon на Go. Заменяет Python-форк `WhyElEss/bluesky-crossposter` (коммит `d3071fd`, Pi 192.168.2.110).
-Основа: `~/Developer/bsky-crossposter/REVIEW-2026-12-07.md` (дальше «отчёт», находки — `#N`), старый код как справочник поведения.
+Кросспостер Bluesky → Mastodon на Go. Заменил Python-форк `WhyElEss/bluesky-crossposter` (коммит `d3071fd`, Pi 192.168.2.110); переключение 2026-12-07, форк заархивирован.
+Основа: `~/Developer/bsky-crossposter (archived)/REVIEW-2026-12-07.md` (дальше «отчёт», находки — `#N`), старый код как справочник поведения.
 Факты API сверены 2026-12-07: лексиконы `app.bsky` — репозиторий `bluesky-social/bsky` (коммит 86531de), `com.atproto` — `bluesky-social/atproto`, Mastodon — docs.joinmastodon.org и исходники (`status_length_validator.rb`, `post_status_service.rb`).
 
 ## 1. Принципы
@@ -205,3 +205,6 @@ SIGTERM/SIGINT (#4): контекст отменяется; текущий HTTP-
 - Записи, которые ещё в ленте, не удаляются при чистке состояния. Без этого посты старше `DELETE_WINDOW` + 48 ч из 100 последних каждый цикл
   заводились заново: около 75 строк «not crossposted» в лог и столько же атомарных записей `state.json` раз в 5 минут (замечено в dry-run на Pi
   2026-12-07; исправлено, тест `TestOldFeedItemsHandledOnce`).
+- Переключение 2026-12-07 23:48 EST: старый контейнер остановлен, `state.json` после dry-run удалён (`session.json` оставлен), образ `8750718`
+  без `DRY_RUN`; первый цикл записал ленту (96 постов, 4 репоста) и ничего не отправил. Перед этим dry-run на новом посте дал тот же
+  статус, что отправила старая версия (текст, язык, видимость, картинка, альт-текст).
