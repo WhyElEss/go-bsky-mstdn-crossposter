@@ -1,0 +1,21 @@
+# Pi: ~/go-bsky-mstdn-crossposter with .env (mode 600, see env.example).
+services:
+  crossposter:
+    image: ghcr.io/whyeless/go-bsky-mstdn-crossposter:${CROSSPOSTER_TAG:?set CROSSPOSTER_TAG in .env}
+    container_name: go-bsky-mstdn-crossposter
+    restart: unless-stopped
+    env_file: .env
+    # Forwards SIGTERM to the program and reaps zombies.
+    init: true
+    # Time to finish the current request and save the state.
+    stop_grace_period: 30s
+    volumes:
+      - data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  data:
