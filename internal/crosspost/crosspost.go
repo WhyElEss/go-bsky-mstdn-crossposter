@@ -125,6 +125,9 @@ func (r *Runner) Cycle(ctx context.Context) error {
 			return err
 		}
 		seen[it.Post.URI] = true
+		if it.Reason != nil && it.Reason.Type == bsky.TypeReasonRepost {
+			seen[repostKey(it)] = true
+		}
 		if stop := r.safeItem(ctx, it); stop {
 			break
 		}
@@ -132,7 +135,7 @@ func (r *Runner) Cycle(ctx context.Context) error {
 	r.expireStale(seen)
 	r.Store.S.LastCycleOK = r.now().UTC()
 	keep := max(r.Cfg.DeleteWindow, r.Cfg.PostTimeLimit) + 48*time.Hour
-	if n := r.Store.Prune(r.now(), keep); n > 0 {
+	if n := r.Store.Prune(r.now(), keep, seen); n > 0 {
 		r.Log.Debug("pruned old state entries", "count", n)
 	}
 	r.save()

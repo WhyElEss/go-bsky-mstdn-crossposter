@@ -142,9 +142,11 @@ func (st *Store) Save() error {
 
 // Prune drops entries older than keep, except posted ones (a later repost
 // of an old post must find its Mastodon copy to reblog it, not post it
-// again), unfinished ones, and posts that a kept post names as its parent
-// (a thread can continue under an old post).
-func (st *Store) Prune(now time.Time, keep time.Duration) int {
+// again), unfinished ones, posts that a kept post names as its parent
+// (a thread can continue under an old post), and anything still in the feed
+// (inFeed holds post URIs and repost keys of the current feed): dropping
+// those would make the next cycle record them again, every cycle.
+func (st *Store) Prune(now time.Time, keep time.Duration, inFeed map[string]bool) int {
 	cut := now.Add(-keep)
 	needed := map[string]bool{}
 	for _, p := range st.S.Posts {
@@ -154,13 +156,13 @@ func (st *Store) Prune(now time.Time, keep time.Duration) int {
 	}
 	n := 0
 	for uri, p := range st.S.Posts {
-		if p.CreatedAt.Before(cut) && !needed[uri] && p.Status != Posted && p.Status != Pending && p.Status != Deleting {
+		if p.CreatedAt.Before(cut) && !needed[uri] && !inFeed[uri] && p.Status != Posted && p.Status != Pending && p.Status != Deleting {
 			delete(st.S.Posts, uri)
 			n++
 		}
 	}
 	for k, r := range st.S.Reposts {
-		if r.At.Before(cut) {
+		if r.At.Before(cut) && !inFeed[k] {
 			delete(st.S.Reposts, k)
 			n++
 		}

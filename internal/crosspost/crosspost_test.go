@@ -535,6 +535,29 @@ func TestOldPostsSkipped(t *testing.T) {
 	}
 }
 
+// Entries older than the prune age but still in the feed stay in the state:
+// otherwise every cycle records, logs and saves them again (seen on the Pi
+// 2026-12-07 with posts older than DELETE_WINDOW + 48h in the newest 100).
+func TestOldFeedItemsHandledOnce(t *testing.T) {
+	e := newEnv(t)
+	logs := &strings.Builder{}
+	e.r.Log = slog.New(slog.NewTextHandler(logs, nil))
+	old := t0.Add(-60 * 24 * time.Hour)
+	e.b.feed = []bsky.FeedViewPost{item(mkPost("old", "ancient", old)),
+		repostOf(mkPost("theirs", "x", old, author("did:plc:other")), old)}
+	e.baseline(t)
+	for i := 0; i < 3; i++ {
+		e.now = e.now.Add(5 * time.Minute)
+		e.cycle(t)
+	}
+	if e.post("old") == nil || e.post("old").Status != state.Baseline || len(e.r.Store.S.Reposts) != 1 {
+		t.Fatalf("posts %v reposts %v", e.r.Store.S.Posts, e.r.Store.S.Reposts)
+	}
+	if strings.Contains(logs.String(), "not crossposted") || strings.Contains(logs.String(), "msg=repost") {
+		t.Fatalf("old feed items handled again:\n%s", logs.String())
+	}
+}
+
 func TestOtherAccountRefused(t *testing.T) {
 	e := newEnv(t)
 	e.r.Store.S.DID = "did:plc:someoneelse"

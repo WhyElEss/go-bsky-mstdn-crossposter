@@ -45,7 +45,7 @@ Environment variables (see `env.example`; `.env` must be mode 600):
 | `MASTODON_DELETES_PER_CYCLE` | `10` | Mastodon allows 30 deletes per 30 min |
 | `SKIP_TAGS` | `nocrosspost` | comma-separated |
 | `MAX_RETRIES` | `5` | then the post is marked failed |
-| `DRY_RUN` | `false` | log `would post …` instead of writing to Mastodon |
+| `DRY_RUN` | `false` | log `would post …` instead of writing to Mastodon; the state then records fake ids (`dry-status-N`), so delete `state.json` before turning it off |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `HTTP_TIMEOUT` / `MEDIA_TIMEOUT` | `30s` / `5m` | |
 | `DATA_DIR` | `/data` | `state.json`, `session.json` (both mode 600), `tmp/` |

@@ -96,13 +96,15 @@ func TestPruneKeepsParentsAndPending(t *testing.T) {
 	st.S.Posts["new-child"] = &Post{CreatedAt: now, Status: Posted, Parent: "old-parent"}
 	st.S.Reposts["r-old"] = &Repost{At: old}
 	st.S.Reposts["r-new"] = &Repost{At: now}
-	st.Prune(now, 30*24*time.Hour)
-	for _, k := range []string{"old-parent", "old-pending", "old-posted", "new-child"} {
+	st.S.Posts["old-in-feed"] = &Post{CreatedAt: old, Status: Baseline}
+	st.S.Reposts["r-old-in-feed"] = &Repost{At: old}
+	st.Prune(now, 30*24*time.Hour, map[string]bool{"old-in-feed": true, "r-old-in-feed": true})
+	for _, k := range []string{"old-parent", "old-pending", "old-posted", "new-child", "old-in-feed"} {
 		if st.S.Posts[k] == nil {
 			t.Errorf("%s pruned, should be kept", k)
 		}
 	}
-	if st.S.Posts["old-alone"] != nil || st.S.Reposts["r-old"] != nil || st.S.Reposts["r-new"] == nil {
+	if st.S.Posts["old-alone"] != nil || st.S.Reposts["r-old"] != nil || st.S.Reposts["r-new"] == nil || st.S.Reposts["r-old-in-feed"] == nil {
 		t.Errorf("prune result wrong: posts %v reposts %v", st.S.Posts, st.S.Reposts)
 	}
 }
