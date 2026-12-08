@@ -14,9 +14,9 @@ that runs as a non-root user.
 | Repost of someone else's post | Not sent |
 | Quote of an own post | Reply to its Mastodon copy; if the post is itself a reply in a thread, a link to the Mastodon copy is added |
 | Quote of someone else's post | Link to the post on bsky.app; not sent if the author hides posts from logged-out users (`!no-unauthenticated`) |
-| Link card | The link is added to the text if it is not there already; a Tenor GIF becomes an image |
+| Link card | The link is added to the text if it is not there already; a GIF from the app's GIF picker (KLIPY, older Tenor) becomes an image |
 | Images (also galleries), video | Attached with their alt text, 4 per status, the rest in following replies; a file over the instance limit is replaced by a link to the post |
-| Self-labels `graphic-media`, `sexual`, `porn`, `nudity` | Marked sensitive |
+| Labels `graphic-media`, `sexual`, `porn`, `nudity` (own or from moderation) | Marked sensitive |
 | Language | First post language |
 | Reply settings (threadgate) | None → public; any restriction → followers-only (private); replies in a thread are never more public than their parent |
 | Mentions | Sent as text without `@` |
@@ -42,7 +42,7 @@ Environment variables (see `env.example`; `.env` must be mode 600):
 | `POST_TIME_LIMIT` | `12h` | |
 | `CROSS_DELETE` | `true` | |
 | `DELETE_WINDOW` | `720h` | |
-| `MASTODON_DELETES_PER_CYCLE` | `10` | Mastodon allows 30 deletes per 30 min |
+| `MASTODON_DELETES_PER_CYCLE` | 30 per 30 min ÷ cycles (`5` at `5m`) | Mastodon allows 30 deletes per 30 min; never more than that is sent whatever this is |
 | `SKIP_TAGS` | `nocrosspost` | comma-separated |
 | `MAX_RETRIES` | `5` | then the post is marked failed |
 | `DRY_RUN` | `false` | log `would post …` instead of writing to Mastodon; the state then records fake ids (`dry-status-N`), so delete `state.json` before turning it off |
@@ -67,7 +67,13 @@ docker compose up -d
 docker compose logs -f
 ```
 
-The image `ghcr.io/whyeless/go-bsky-mstdn-crossposter:<commit>` is built by CI for linux/arm64 and linux/amd64.
+The image `ghcr.io/whyeless/go-bsky-mstdn-crossposter:<commit>` is built by CI for linux/arm64 and linux/amd64. Set
+`CROSSPOSTER_TAG` to a commit, not `latest`. The container runs read-only, without capabilities, as user 65532; only the
+`/data` volume is written.
+
+Optional cron jobs on the host (`tools/`): `crossposter-watch.sh` sends an ntfy message when the container is not healthy or
+logged errors (`NTFY_URL`, `NTFY_TOPIC`), `crossposter-backup.sh` keeps the last 10 copies of `state.json` in
+`~/crossposter-backups`.
 
 ## How it works
 

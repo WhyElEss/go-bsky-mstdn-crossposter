@@ -31,9 +31,11 @@ type Limits struct {
 	DescriptionMax int
 }
 
-// DefaultLimits are mastodon.social's values on 2026-12-07, used until the
-// instance answers.
-var DefaultLimits = Limits{MaxChars: 500, URLChars: 23, MaxMedia: 4, ImageSizeLimit: 16777216, VideoSizeLimit: 103809024, DescriptionMax: 1500}
+// DefaultLimits are used until the instance answers: mastodon.social's
+// /api/v2/instance on 2026-12-08 (max_characters 500, 23 per URL, 4 media,
+// 16 MiB images, description_limit 10000 = MediaAttachment::MAX_DESCRIPTION_LENGTH
+// upstream) and its video limit of 2026-12-07.
+var DefaultLimits = Limits{MaxChars: 500, URLChars: 23, MaxMedia: 4, ImageSizeLimit: 16777216, VideoSizeLimit: 103809024, DescriptionMax: 10000}
 
 // Status is the part of a Mastodon status that is kept.
 type Status struct {
@@ -58,8 +60,15 @@ type Client struct {
 	HTTP  *http.Client // API calls
 	Media *http.Client // uploads (longer timeout)
 	Poll  time.Duration
-	Now   func() time.Time
+	// ProcessTimeout bounds the wait for the server to process an upload
+	// (GET /api/v1/media/:id answers 206 until then); 0 means 10 minutes.
+	ProcessTimeout time.Duration
+	Now            func() time.Time
 }
+
+// ErrProcessingTimeout is returned when uploaded media is still being
+// processed after ProcessTimeout.
+var ErrProcessingTimeout = errors.New("mastodon media still processing")
 
 func (c *Client) now() time.Time {
 	if c.Now != nil {
@@ -200,7 +209,15 @@ func (c *Client) Upload(ctx context.Context, path, contentType, description stri
 	if poll <= 0 {
 		poll = 3 * time.Second
 	}
+	limit := c.ProcessTimeout
+	if limit <= 0 {
+		limit = 10 * time.Minute
+	}
+	deadline := time.Now().Add(limit)
 	for {
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("%w after %s (media %s)", ErrProcessingTimeout, limit, out.ID)
+		}
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()

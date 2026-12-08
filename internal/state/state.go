@@ -44,6 +44,52 @@ type Post struct {
 	Mastodon   []Status  `json:"mastodon,omitempty"`
 	Attempts   int       `json:"attempts,omitempty"`
 	LastError  string    `json:"last_error,omitempty"`
+	// Uploads are media uploaded for parts not posted yet, so a retry
+	// reuses them instead of uploading again (Mastodon allows 30 uploads
+	// per 30 minutes, rack_attack.rb throttle_api_media).
+	Uploads []Upload `json:"uploads,omitempty"`
+}
+
+// Upload is the media uploaded for one part of a post.
+type Upload struct {
+	Part int       `json:"part"`
+	IDs  []string  `json:"ids"`
+	At   time.Time `json:"at"`
+}
+
+// UploadMaxAge is how long uploaded media is reused. Mastodon keeps
+// unattached media for a day; an hour leaves a wide margin.
+const UploadMaxAge = time.Hour
+
+// ReuseUploads returns the media ids uploaded for part, if there are n of
+// them and they are younger than UploadMaxAge.
+func (p *Post) ReuseUploads(part, n int, now time.Time) []string {
+	for _, u := range p.Uploads {
+		if u.Part == part && len(u.IDs) == n && now.Sub(u.At) < UploadMaxAge {
+			return u.IDs
+		}
+	}
+	return nil
+}
+
+// SetUploads records the media uploaded for part (replacing older ones).
+func (p *Post) SetUploads(part int, ids []string, now time.Time) {
+	p.DropUploads(part)
+	p.Uploads = append(p.Uploads, Upload{Part: part, IDs: ids, At: now.UTC()})
+}
+
+// DropUploads forgets the media of part (it has been posted).
+func (p *Post) DropUploads(part int) {
+	kept := p.Uploads[:0]
+	for _, u := range p.Uploads {
+		if u.Part != part {
+			kept = append(kept, u)
+		}
+	}
+	p.Uploads = kept
+	if len(p.Uploads) == 0 {
+		p.Uploads = nil
+	}
 }
 
 // First returns the first Mastodon status of the post, if any.
@@ -67,9 +113,11 @@ func (p *Post) Last() (Status, bool) {
 type Repost struct {
 	Subject   string    `json:"subject"`
 	At        time.Time `json:"at"`
-	Status    string    `json:"status"` // Baseline, Posted (reblogged) or Skipped
+	Status    string    `json:"status"` // Baseline, Pending (reblog failed, retried), Posted (reblogged), Skipped or Failed
 	Reason    string    `json:"reason,omitempty"`
 	Reblogged string    `json:"reblogged,omitempty"`
+	Attempts  int       `json:"attempts,omitempty"`
+	LastError string    `json:"last_error,omitempty"`
 }
 
 // State is the whole file.

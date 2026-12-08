@@ -95,7 +95,6 @@ func Load(getenv func(string) string) (*Config, error) {
 		PostTimeLimit:   dur("POST_TIME_LIMIT", "12h", time.Minute),
 		CrossDelete:     boolean("CROSS_DELETE", true),
 		DeleteWindow:    dur("DELETE_WINDOW", "720h", time.Hour),
-		DeletesPerCycle: integer("MASTODON_DELETES_PER_CYCLE", 10, 1),
 		SkipTags:        ParseTags(get("SKIP_TAGS", "nocrosspost")),
 		MaxRetries:      integer("MAX_RETRIES", 5, 1),
 		DryRun:          boolean("DRY_RUN", false),
@@ -103,6 +102,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		HTTPTimeout:     dur("HTTP_TIMEOUT", "30s", time.Second),
 		MediaTimeout:    dur("MEDIA_TIMEOUT", "5m", 10*time.Second),
 	}
+	c.DeletesPerCycle = integer("MASTODON_DELETES_PER_CYCLE", DefaultDeletes(c.RunInterval), 1)
 	c.BskyService = baseURL("BSKY_SERVICE", get("BSKY_SERVICE", "https://bsky.social"))
 	c.MastodonInstance = baseURL("MASTODON_INSTANCE", req("MASTODON_INSTANCE"))
 	if err := c.LogLevel.UnmarshalText([]byte(get("LOG_LEVEL", "info"))); err != nil {
@@ -112,6 +112,26 @@ func Load(getenv func(string) string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// Mastodon allows 30 deletes per 30 minutes per account (rack_attack.rb,
+// throttle_api_delete; unreblogs count too).
+const (
+	DeleteLimit  = 30
+	DeletePeriod = 30 * time.Minute
+)
+
+// DefaultDeletes is the most deletes per cycle that stays within Mastodon's
+// limit at this run interval: a cycle starts at most once per interval, so
+// a 30-minute window holds at most DeletePeriod/interval cycles. Under a
+// minute even one per cycle is too many; the runner also counts deletes
+// over the last DeletePeriod and stops at DeleteLimit.
+func DefaultDeletes(interval time.Duration) int {
+	if interval <= 0 {
+		return 1
+	}
+	n := int(int64(DeleteLimit) * int64(interval) / int64(DeletePeriod))
+	return max(1, min(n, DeleteLimit))
 }
 
 // ParseDuration accepts a Go duration ("5m", "720h") or plain seconds

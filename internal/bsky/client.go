@@ -49,7 +49,8 @@ type Client struct {
 	mu           sync.Mutex
 	sess         *Session
 	loginBlocked time.Time // no createSession before this (after a 429)
-	pdsCache     map[string]string
+	pdsMu        sync.Mutex
+	pdsCache     map[string]pdsEntry
 }
 
 // ErrLoginBlocked is returned while a createSession 429 is in force.

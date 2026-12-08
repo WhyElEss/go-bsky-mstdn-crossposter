@@ -9,6 +9,11 @@ services:
     init: true
     # Time to finish the current request and save the state.
     stop_grace_period: 30s
+    # Only /data (the volume) is written; nothing else needs privileges.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - data:/data
     logging:

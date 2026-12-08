@@ -75,6 +75,7 @@ type fakeM struct {
 	failText  string // PostStatus fails when the text contains this
 	failErr   error
 	deleteErr error
+	reblogErr error
 	n         int
 	onPost    func(mastodon.NewStatus) error
 }
@@ -107,6 +108,10 @@ func (m *fakeM) PostStatus(_ context.Context, s mastodon.NewStatus, key string) 
 	return mastodon.Status{ID: id, URL: "https://m/" + id}, nil
 }
 func (m *fakeM) Reblog(_ context.Context, id string) (mastodon.Status, error) {
+	if m.reblogErr != nil {
+		m.reblogs = append(m.reblogs, "failed-"+id)
+		return mastodon.Status{}, m.reblogErr
+	}
 	m.reblogs = append(m.reblogs, id)
 	return mastodon.Status{ID: "rb-" + id}, nil
 }
@@ -579,5 +584,147 @@ func TestDryRunWritesNothingButChains(t *testing.T) {
 	out := logs.String()
 	if strings.Count(out, "would post") != 2 || !strings.Contains(out, "reply_to=dry-status-1") {
 		t.Fatalf("log:\n%s", out)
+	}
+}
+
+// Review 2026-12-08 #10: a retry reuses the media already uploaded instead
+// of uploading it again (30 uploads per 30 minutes).
+func TestUploadsReusedOnRetry(t *testing.T) {
+	e := newEnv(t)
+	e.baseline(t)
+	img := mkPost("img", "pic", t0, embed(`{"$type":"app.bsky.embed.images#view","images":[{"fullsize":"https://cdn/x","alt":"a"},{"fullsize":"https://cdn/y","alt":"b"}]}`))
+	e.m.failText, e.m.failErr = "pic", errors.New("HTTP 500")
+	e.b.feed = []bsky.FeedViewPost{item(img)}
+	e.cycle(t)
+	if len(e.m.uploads) != 2 || len(e.post("img").Uploads) != 1 {
+		t.Fatalf("uploads %v state %+v", e.m.uploads, e.post("img"))
+	}
+	e.m.failText = ""
+	e.now = e.now.Add(5 * time.Minute)
+	e.cycle(t)
+	p := e.post("img")
+	if len(e.m.uploads) != 2 {
+		t.Fatalf("uploaded again on retry: %v", e.m.uploads)
+	}
+	if p.Status != state.Posted || len(e.m.sent) != 1 || strings.Join(e.m.sent[0].MediaIDs, ",") != "m1,m2" || p.Uploads != nil {
+		t.Fatalf("sent %+v post %+v", e.m.sent, p)
+	}
+	// Older than an hour: uploaded again (Mastodon may have dropped them).
+	e2 := newEnv(t)
+	e2.baseline(t)
+	e2.m.failText, e2.m.failErr = "pic", errors.New("HTTP 500")
+	e2.b.feed = []bsky.FeedViewPost{item(mkPost("img", "pic", e2.now, embed(`{"$type":"app.bsky.embed.images#view","images":[{"fullsize":"https://cdn/x","alt":"a"}]}`)))}
+	e2.cycle(t)
+	e2.m.failText = ""
+	e2.now = e2.now.Add(2 * time.Hour)
+	e2.cycle(t)
+	if len(e2.m.uploads) != 2 {
+		t.Fatalf("stale upload reused: %v", e2.m.uploads)
+	}
+}
+
+// Review 2026-12-08 #11: a reblog that keeps failing is given up after
+// MAX_RETRIES instead of being tried (and logged) every cycle.
+func TestReblogFailuresCounted(t *testing.T) {
+	e := newEnv(t)
+	e.baseline(t)
+	mine := mkPost("mine", "mine", t0)
+	e.b.feed = []bsky.FeedViewPost{item(mine)}
+	e.cycle(t)
+	e.m.reblogErr = &httpx.StatusError{Code: 500}
+	e.b.feed = []bsky.FeedViewPost{repostOf(mine, t0.Add(time.Minute)), item(mine)}
+	for i := 0; i < 6; i++ {
+		e.now = e.now.Add(5 * time.Minute)
+		e.cycle(t)
+	}
+	if len(e.m.reblogs) != 3 {
+		t.Fatalf("reblog tried %d times, want MaxRetries=3: %v", len(e.m.reblogs), e.m.reblogs)
+	}
+	for _, rp := range e.r.Store.S.Reposts {
+		if rp.Status != state.Failed || rp.Attempts != 3 {
+			t.Fatalf("repost %+v", rp)
+		}
+	}
+	// A transient failure followed by success reblogs once.
+	e2 := newEnv(t)
+	e2.baseline(t)
+	e2.b.feed = []bsky.FeedViewPost{item(mine)}
+	e2.cycle(t)
+	e2.m.reblogErr = &httpx.StatusError{Code: 502}
+	e2.b.feed = []bsky.FeedViewPost{repostOf(mine, t0.Add(time.Minute)), item(mine)}
+	e2.cycle(t)
+	e2.m.reblogErr = nil
+	e2.cycle(t)
+	e2.cycle(t)
+	if len(e2.m.reblogs) != 2 || e2.m.reblogs[1] != e2.post("mine").Mastodon[0].ID {
+		t.Fatalf("reblogs %v", e2.m.reblogs)
+	}
+}
+
+// Review 2026-12-08 #5: Mastodon limits deletes on their own; a 429 on a
+// delete pauses deletes, not new posts.
+func TestDeleteRateLimitDoesNotStopPosts(t *testing.T) {
+	e := newEnv(t)
+	e.baseline(t)
+	e.b.feed = []bsky.FeedViewPost{item(mkPost("d", "to delete", t0))}
+	e.cycle(t)
+	e.b.missing[uri("d")], e.b.gone[uri("d")] = true, true
+	e.m.deleteErr = &httpx.StatusError{Code: 429, RetryAfter: 20 * time.Minute}
+	e.b.feed = []bsky.FeedViewPost{item(mkPost("new", "fresh", t0.Add(time.Minute)))}
+	e.cycle(t)
+	if len(e.m.sent) != 2 || e.m.sent[1].Text != "fresh" {
+		t.Fatalf("new post not sent after a delete 429: %+v", e.m.sent)
+	}
+	e.m.deleteErr = nil
+	e.now = e.now.Add(5 * time.Minute)
+	e.cycle(t)
+	if len(e.m.deleted) != 0 {
+		t.Fatal("deleted during the delete pause")
+	}
+	e.now = e.now.Add(20 * time.Minute)
+	e.cycle(t)
+	if len(e.m.deleted) != 1 || e.post("d").Status != state.Deleted {
+		t.Fatalf("deleted %v post %+v", e.m.deleted, e.post("d"))
+	}
+}
+
+// Review 2026-12-08 #5: at the shortest interval (30 s, one delete per
+// cycle) no 30-minute window holds more than 30 deletes.
+func TestDeleteWindowLimit(t *testing.T) {
+	e := newEnv(t)
+	e.r.Cfg.DeletesPerCycle = 1
+	e.baseline(t)
+	var feed []bsky.FeedViewPost
+	for i := 0; i < 50; i++ {
+		feed = append(feed, item(mkPost(fmt.Sprintf("p%02d", i), fmt.Sprintf("post %d", i), t0.Add(time.Duration(i)*time.Second))))
+	}
+	e.b.feed = feed
+	e.cycle(t)
+	for i := 0; i < 50; i++ {
+		e.b.missing[uri(fmt.Sprintf("p%02d", i))], e.b.gone[uri(fmt.Sprintf("p%02d", i))] = true, true
+	}
+	e.b.feed = nil
+	var at []time.Time
+	for c := 0; c < 120; c++ { // 60 minutes of 30-second cycles
+		before := len(e.m.deleted)
+		e.cycle(t)
+		for range len(e.m.deleted) - before {
+			at = append(at, e.now)
+		}
+		e.now = e.now.Add(30 * time.Second)
+	}
+	for i := range at {
+		n := 0
+		for _, x := range at[i:] {
+			if x.Sub(at[i]) < 30*time.Minute {
+				n++
+			}
+		}
+		if n > 30 {
+			t.Fatalf("%d deletes in the 30 minutes from %s", n, at[i].Format(time.TimeOnly))
+		}
+	}
+	if len(at) < 31 {
+		t.Fatalf("only %d deletes in an hour, want the limit used", len(at))
 	}
 }

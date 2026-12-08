@@ -218,3 +218,40 @@ func TestReplyParentAndLink(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+// Review 2026-12-08 #3: the app's GIF picker uses KLIPY since Tenor's API
+// closed; the stored URI carries hh/ww/mp4/webm, the file is without them.
+func TestGIFURL(t *testing.T) {
+	cases := map[string]string{
+		"https://static.klipy.com/ii/4e7bea9f7a3371424e6c16ebc93252fe/a1/b2/abc.gif?hh=200&ww=300&mp4=abcd&webm=abce": "https://static.klipy.com/ii/4e7bea9f7a3371424e6c16ebc93252fe/a1/b2/abc.gif",
+		"https://media.tenor.com/abcdEF/cat.gif?hh=1&ww=2":                                                            "https://media.tenor.com/abcdEF/cat.gif",
+		"https://static.klipy.com/other/x.gif":                                                                        "",
+		"https://media.tenor.com/abc/x.mp4":                                                                           "",
+		"https://blog.example/x.gif":                                                                                  "",
+		"http://static.klipy.com/ii/x.gif":                                                                            "",
+	}
+	for in, want := range cases {
+		got, ok := GIFURL(in)
+		if got != want || ok != (want != "") {
+			t.Errorf("%s: got %q %v want %q", in, got, ok, want)
+		}
+	}
+	d, _ := Build(view(t, post("lol", "")+`,"embed":{"$type":"app.bsky.embed.external#view","external":{"uri":"https://static.klipy.com/ii/h/a/b/c.gif?hh=1&ww=2","title":"T","description":"Alt: cat"}}}`), self)
+	if d.Text != "lol" || len(d.Media) != 1 || d.Media[0].URL != "https://static.klipy.com/ii/h/a/b/c.gif" || d.Media[0].Alt != "cat" {
+		t.Fatalf("klipy: %+v", d)
+	}
+}
+
+// Review 2026-12-08 #2: a label put on the post by a moderation service
+// (postView.labels, not a self-label) marks the copy sensitive.
+func TestModerationLabelMarksSensitive(t *testing.T) {
+	js := post("pic", "") + `,"labels":[{"src":"did:plc:ar7c4by46qjdydhdevvrndac","uri":"at://did:plc:self/app.bsky.feed.post/3abc","val":"porn","cts":"2026-12-08T10:00:02Z"}]}`
+	d, _ := Build(view(t, js), self)
+	if !d.Sensitive {
+		t.Fatal("moderation label porn did not mark the post sensitive")
+	}
+	js = post("pic", "") + `,"labels":[{"src":"did:plc:x","val":"porn","neg":true},{"src":"did:plc:x","val":"!no-unauthenticated"}]}`
+	if d, _ = Build(view(t, js), self); d.Sensitive {
+		t.Fatal("negated or unrelated label marked the post sensitive")
+	}
+}

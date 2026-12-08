@@ -117,3 +117,41 @@ func TestLimitsFromInstance(t *testing.T) {
 		t.Fatalf("%+v %v", l, err)
 	}
 }
+
+// Review 2026-12-08 #1: media that stays 206 (never processed) must not hold
+// the program forever.
+func TestUploadGivesUpWhenProcessingNeverEnds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			w.WriteHeader(202)
+			io.WriteString(w, `{"id":"m1","url":null}`)
+			return
+		}
+		w.WriteHeader(206)
+		io.WriteString(w, `{"id":"m1","url":null}`)
+	}))
+	defer srv.Close()
+	p := filepath.Join(t.TempDir(), "v.mp4")
+	os.WriteFile(p, []byte("VIDEO"), 0o600)
+	c := &Client{Base: srv.URL, HTTP: srv.Client(), Media: srv.Client(), Poll: 10 * time.Millisecond, ProcessTimeout: 100 * time.Millisecond}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Upload(context.Background(), p, "video/mp4", "")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrProcessingTimeout) {
+			t.Fatalf("want ErrProcessingTimeout, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Upload still waiting after 5 s")
+	}
+}
+
+func TestDefaultLimitsMatchInstance(t *testing.T) {
+	// mastodon.social /api/v2/instance, 2026-12-08: description_limit 10000.
+	if DefaultLimits.DescriptionMax != 10000 || DefaultLimits.MaxChars != 500 || DefaultLimits.URLChars != 23 {
+		t.Fatalf("%+v", DefaultLimits)
+	}
+}

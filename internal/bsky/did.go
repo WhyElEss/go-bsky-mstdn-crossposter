@@ -7,22 +7,29 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
+	"time"
 )
 
-var pdsMu sync.Mutex
+// PDSCacheTTL is how long a resolved PDS is reused; an account that moves
+// to another PDS is found again within this time, without a restart.
+const PDSCacheTTL = time.Hour
+
+type pdsEntry struct {
+	pds string
+	at  time.Time
+}
 
 // resolvePDS returns the PDS endpoint of did from its DID document
 // (did:plc via the PLC directory, did:web via /.well-known/did.json),
-// cached for the life of the process. Finding 12: blobs come from the
-// account's own PDS, not a fixed host.
+// cached for PDSCacheTTL. Finding 12: blobs come from the account's own
+// PDS, not a fixed host.
 func (c *Client) resolvePDS(ctx context.Context, did string) (string, error) {
-	pdsMu.Lock()
-	if p, ok := c.pdsCache[did]; ok {
-		pdsMu.Unlock()
-		return p, nil
+	c.pdsMu.Lock()
+	if e, ok := c.pdsCache[did]; ok && c.now().Sub(e.at) < PDSCacheTTL {
+		c.pdsMu.Unlock()
+		return e.pds, nil
 	}
-	pdsMu.Unlock()
+	c.pdsMu.Unlock()
 
 	var u string
 	switch {
@@ -49,12 +56,12 @@ func (c *Client) resolvePDS(ctx context.Context, did string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	pdsMu.Lock()
+	c.pdsMu.Lock()
 	if c.pdsCache == nil {
-		c.pdsCache = map[string]string{}
+		c.pdsCache = map[string]pdsEntry{}
 	}
-	c.pdsCache[did] = pds
-	pdsMu.Unlock()
+	c.pdsCache[did] = pdsEntry{pds: pds, at: c.now()}
+	c.pdsMu.Unlock()
 	return pds, nil
 }
 

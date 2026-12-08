@@ -14,16 +14,16 @@ var urlRe = regexp.MustCompile(`https?://\S+`)
 const urlTrail = `.,;:!?)]}'"»”’`
 
 // Count is the length of text as counted against the instance limit.
-// Mastodon counts grapheme clusters with each URL as urlChars
-// (status_length_validator.rb). This counts code points, which are never
-// fewer than grapheme clusters, so a part that fits here fits there.
+// Mastodon counts grapheme clusters and puts a 23-character placeholder in
+// place of every URL it recognises, short ones included
+// (status_length_validator.rb, URL_PLACEHOLDER). This counts code points
+// (never fewer than grapheme clusters) and every URL as urlChars, so a part
+// that fits here fits there for every URL Mastodon recognises.
 func Count(text string, urlChars int) int {
 	n := utf8.RuneCountInString(text)
 	for _, m := range urlRe.FindAllString(text, -1) {
 		u := strings.TrimRight(m, urlTrail)
-		if l := utf8.RuneCountInString(u); l > urlChars {
-			n += urlChars - l
-		}
+		n += urlChars - utf8.RuneCountInString(u)
 	}
 	return n
 }
@@ -42,13 +42,15 @@ func Split(text string, max, urlChars int) []string {
 	fits := func(s string) bool { return Count(s, urlChars) <= max }
 	var out []string
 	for _, p := range pack(strings.Split(text, "\n"), "\n", fits, func(par string) []string {
-		return pack(sentences(par), " ", fits, func(sen string) []string {
-			return pack(strings.Fields(sen), " ", fits, func(word string) []string {
+		return pack(sentences(par), "", fits, func(sen string) []string {
+			return pack(words(sen), "", fits, func(word string) []string {
 				return hardCut(word, max)
 			})
 		})
 	}) {
-		p = strings.Trim(p, "\n")
+		// A cut between sentences or words drops the white space there;
+		// white space inside a part is kept as written.
+		p = strings.TrimRightFunc(strings.TrimLeft(p, "\n"), unicode.IsSpace)
 		if strings.TrimSpace(p) != "" {
 			out = append(out, p)
 		}
@@ -57,8 +59,10 @@ func Split(text string, max, urlChars int) []string {
 }
 
 // pack joins units with sep greedily; a unit that alone does not fit is
-// broken up by deeper.
+// broken up by deeper. Units that end in white space are measured without
+// it, as a part never ends in white space.
 func pack(units []string, sep string, fits func(string) bool, deeper func(string) []string) []string {
+	trimmed := func(s string) string { return strings.TrimRightFunc(s, unicode.IsSpace) }
 	var out []string
 	cur, has := "", false
 	flush := func() {
@@ -69,12 +73,12 @@ func pack(units []string, sep string, fits func(string) bool, deeper func(string
 	}
 	for _, u := range units {
 		switch {
-		case !fits(u):
+		case !fits(trimmed(u)):
 			flush()
 			out = append(out, deeper(u)...)
 		case !has:
 			cur, has = u, true
-		case fits(cur + sep + u):
+		case fits(trimmed(cur + sep + u)):
 			cur += sep + u
 		default:
 			flush()
@@ -85,20 +89,39 @@ func pack(units []string, sep string, fits func(string) bool, deeper func(string
 	return out
 }
 
-// sentences splits after . ! or ? followed by white space.
+// sentences splits after . ! ? or … followed by white space; the white
+// space stays at the end of the sentence before it.
 func sentences(s string) []string {
 	var out []string
 	start := 0
 	rs := []rune(s)
 	for i := 0; i < len(rs)-1; i++ {
 		if strings.ContainsRune(".!?…", rs[i]) && unicode.IsSpace(rs[i+1]) {
-			out = append(out, string(rs[start:i+1]))
 			j := i + 1
 			for j < len(rs) && unicode.IsSpace(rs[j]) {
 				j++
 			}
+			out = append(out, string(rs[start:j]))
 			start = j
 			i = j - 1
+		}
+	}
+	if start < len(rs) {
+		out = append(out, string(rs[start:]))
+	}
+	return out
+}
+
+// words splits s into words, each with the white space after it (white
+// space before the first word belongs to it).
+func words(s string) []string {
+	var out []string
+	start := 0
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		if unicode.IsSpace(rs[i]) && i+1 < len(rs) && !unicode.IsSpace(rs[i+1]) && strings.TrimSpace(string(rs[start:i])) != "" {
+			out = append(out, string(rs[start:i+1]))
+			start = i + 1
 		}
 	}
 	if start < len(rs) {

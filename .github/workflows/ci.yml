@@ -24,10 +24,13 @@ jobs:
         run: go vet ./...
       - name: Test (race)
         run: go test -race -count=1 ./...
+      - name: Cron scripts (tools/)
+        run: bash tools/test-tools.sh
       - name: Build linux/arm64
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/crossposter
       - name: Known vulnerabilities (govulncheck)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        # Pinned like the actions (v1.10.0 = newest on proxy.golang.org, 2026-12-08).
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   # Every commit on main becomes
   # ghcr.io/whyeless/go-bsky-mstdn-crossposter:<7-char commit>.

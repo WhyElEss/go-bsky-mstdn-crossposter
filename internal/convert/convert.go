@@ -91,6 +91,13 @@ func Build(pv bsky.PostView, selfDID string) (*Draft, error) {
 			}
 		}
 	}
+	// Labels on the view also carry the ones a moderation service put on
+	// the post (mastodon.social rule 1: such media must be marked sensitive).
+	for _, l := range pv.Labels {
+		if SensitiveLabels[l.Val] && !l.Neg {
+			d.Sensitive = true
+		}
+	}
 	var warn string
 	d.Visibility, warn = Visibility(pv.Threadgate)
 	if warn != "" {
@@ -151,8 +158,8 @@ func (d *Draft) addMedia(e *bsky.EmbedView) {
 			return
 		}
 		uri := e.External.URI
-		if IsTenorGIF(uri) {
-			d.Media = append(d.Media, Media{Kind: Image, URL: uri, Alt: altPrefix.ReplaceAllString(e.External.Description, "")})
+		if gif, ok := GIFURL(uri); ok {
+			d.Media = append(d.Media, Media{Kind: Image, URL: gif, Alt: altPrefix.ReplaceAllString(e.External.Description, "")})
 			return
 		}
 		if !strings.Contains(d.Text, uri) {
@@ -163,10 +170,25 @@ func (d *Draft) addMedia(e *bsky.EmbedView) {
 
 var altPrefix = regexp.MustCompile(`(?i)^Alt: `)
 
-// IsTenorGIF matches the old crossposter's pattern *media.tenor.com*.gif*.
-func IsTenorGIF(uri string) bool {
-	i := strings.Index(uri, "media.tenor.com")
-	return i >= 0 && strings.Contains(uri[i:], ".gif")
+// GIFURL recognises a GIF from the Bluesky app's GIF picker and returns the
+// file's own address. The app stores the provider's URL with its query
+// (hh, ww and for KLIPY mp4/webm) appended (social-app src/lib/api/resolve.ts);
+// the file is the URL without that query. Tenor (media.tenor.com, until the
+// Tenor API closed on 2026-06-30) and KLIPY (static.klipy.com/ii/, the
+// picker since then) are recognised, as social-app's embed-player.ts does.
+func GIFURL(uri string) (string, bool) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "https" {
+		return "", false
+	}
+	switch {
+	case u.Host == "media.tenor.com" && strings.Contains(strings.ToLower(u.Path), ".gif"):
+	case u.Host == "static.klipy.com" && strings.HasPrefix(u.Path, "/ii/"):
+	default:
+		return "", false
+	}
+	u.RawQuery, u.Fragment = "", ""
+	return u.String(), true
 }
 
 // AppendLine adds s on a new line (or as the text if it is empty).

@@ -11,8 +11,12 @@ func TestCountURLs(t *testing.T) {
 	if n := Count("see "+long+".", 23); n != 4+23+1 {
 		t.Fatalf("got %d", n)
 	}
-	if n := Count("https://a.b", 23); n != 11 {
+	// Review 2026-12-08 #6: Mastodon counts a short URL as 23 too.
+	if n := Count("https://go.dev", 23); n != 23 {
 		t.Fatalf("short URL counted as %d", n)
+	}
+	if n := Count(strings.Repeat("x", 480)+" https://go.dev", 23); n != 504 {
+		t.Fatalf("got %d", n)
 	}
 	if n := Count("ёжик 🎉", 23); n != 6 {
 		t.Fatalf("got %d", n)
@@ -87,5 +91,27 @@ func TestSplitNoBlankParts(t *testing.T) {
 	check(t, parts, 500)
 	if len(parts) != 2 {
 		t.Fatalf("%q", parts)
+	}
+}
+
+// Review 2026-12-08 #17: white space inside a part stays as written; only
+// the white space at a cut goes.
+func TestSplitKeepsWhiteSpace(t *testing.T) {
+	sen := "Раз  два,   три."
+	text := strings.Repeat(sen+"  ", 39) + sen // 16*40+78 runes, one paragraph
+	parts := Split(text, 500, 23)
+	check(t, parts, 500)
+	if len(parts) < 2 {
+		t.Fatalf("want a split, got %d parts", len(parts))
+	}
+	if got := strings.Join(parts, "  "); got != text {
+		t.Fatalf("white space changed:\n got %q\nwant %q", got, text)
+	}
+	// Words: one long sentence cut between words keeps its double spaces.
+	long := strings.TrimSpace(strings.Repeat("слово  ", 120))
+	parts = Split(long, 500, 23)
+	check(t, parts, 500)
+	if got := strings.Join(parts, "  "); got != long {
+		t.Fatalf("white space between words changed:\n got %q", got)
 	}
 }

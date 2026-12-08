@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const did = "did:plc:testself"
@@ -20,6 +21,7 @@ const did = "did:plc:testself"
 type fakePDS struct {
 	srv                *httptest.Server
 	creates, refreshes atomic.Int32
+	docs               atomic.Int32
 	access             string // currently valid access token
 	expireNext         bool
 	deleted            map[string]bool
@@ -43,6 +45,7 @@ func (f *fakePDS) serve(w http.ResponseWriter, r *http.Request) {
 	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	switch r.URL.Path {
 	case "/" + did:
+		f.docs.Add(1)
 		json.NewEncoder(w).Encode(f.doc())
 	case "/xrpc/com.atproto.server.createSession":
 		f.creates.Add(1)
@@ -226,5 +229,29 @@ func TestParseURI(t *testing.T) {
 	}
 	if _, _, _, ok := ParseURI("https://x/y/z"); ok {
 		t.Fatal("non at-uri accepted")
+	}
+}
+
+// Review 2026-12-08 #15: the resolved PDS is reused for an hour, then the
+// DID document is read again (an account can move to another PDS).
+func TestPDSCacheExpires(t *testing.T) {
+	f := newFake(t)
+	c := client(t, f)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	c.Now = func() time.Time { return now }
+	for i := 0; i < 3; i++ {
+		if _, err := c.resolvePDS(context.Background(), did); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := f.docs.Load(); n != 1 {
+		t.Fatalf("DID document read %d times within the hour, want 1", n)
+	}
+	now = now.Add(PDSCacheTTL + time.Second)
+	if _, err := c.resolvePDS(context.Background(), did); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.docs.Load(); n != 2 {
+		t.Fatalf("DID document read %d times after the TTL, want 2", n)
 	}
 }

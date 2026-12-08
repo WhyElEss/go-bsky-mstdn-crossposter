@@ -59,10 +59,24 @@ type Runner struct {
 	NoSave        bool // preview: never write the state
 	SkipDownloads bool // preview: do not fetch media
 
-	limits     mastodon.Limits
-	limitsOK   bool
-	self       string
-	mastoBlock time.Time // no Mastodon writes before this (after a 429)
+	limits      mastodon.Limits
+	limitsOK    bool
+	self        string
+	mastoBlock  time.Time   // no statuses, uploads or reblogs before this (after a 429)
+	deleteBlock time.Time   // no deletes before this: Mastodon limits deletes on their own (rack_attack.rb)
+	deletedAt   []time.Time // Mastodon deletes in the last config.DeletePeriod
+}
+
+// deleteAllowed keeps the deletes within Mastodon's 30 per 30 minutes
+// whatever RUN_INTERVAL and MASTODON_DELETES_PER_CYCLE are.
+func (r *Runner) deleteAllowed() bool {
+	cut := r.now().Add(-config.DeletePeriod)
+	i := 0
+	for i < len(r.deletedAt) && !r.deletedAt[i].After(cut) {
+		i++
+	}
+	r.deletedAt = r.deletedAt[i:]
+	return len(r.deletedAt) < config.DeleteLimit
 }
 
 // ErrOtherAccount stops the program when the state belongs to another DID.
@@ -316,10 +330,13 @@ func (r *Runner) post(ctx context.Context, pv bsky.PostView, at time.Time) bool 
 // crossposter did); anything else is recorded and skipped.
 func (r *Runner) repost(ctx context.Context, it bsky.FeedViewPost) bool {
 	key := repostKey(it)
-	if r.Store.S.Reposts[key] != nil {
+	rp := r.Store.S.Reposts[key]
+	if rp != nil && rp.Status != state.Pending {
 		return false
 	}
-	rp := &state.Repost{Subject: it.Post.URI, At: it.Reason.IndexedAt}
+	if rp == nil {
+		rp = &state.Repost{Subject: it.Post.URI, At: it.Reason.IndexedAt}
+	}
 	record := func(status, reason string) bool {
 		rp.Status, rp.Reason = status, reason
 		r.Store.S.Reposts[key] = rp
@@ -353,25 +370,39 @@ func (r *Runner) repost(ctx context.Context, it bsky.FeedViewPost) bool {
 		first, _ := pe.First()
 		st, err := r.M.Reblog(ctx, first.ID)
 		if err != nil {
-			return r.mastodonError("reblog", it.Post.URI, err)
+			if r.mastodonError("reblog", it.Post.URI, err, &r.mastoBlock) {
+				return true
+			}
+			// Counted like a post's attempts, so a reblog that keeps
+			// failing ends instead of logging an error every cycle.
+			rp.Attempts++
+			rp.LastError = err.Error()
+			if rp.Attempts >= r.Cfg.MaxRetries {
+				return record(state.Failed, "reblog failed: "+rp.LastError)
+			}
+			rp.Status = state.Pending
+			r.Store.S.Reposts[key] = rp
+			r.save()
+			return false
 		}
-		rp.Reblogged = st.ID
+		rp.Reblogged, rp.LastError = st.ID, ""
 		return record(state.Posted, "")
 	default:
 		return record(state.Skipped, "original not crossposted ("+pe.Status+")")
 	}
 }
 
-// mastodonError logs a failed Mastodon write; a 429 or a cancelled context
-// stops the cycle's writes.
-func (r *Runner) mastodonError(what, uri string, err error) bool {
+// mastodonError logs a failed Mastodon write; a 429 pauses the writes of
+// that kind (block) and stops them for this cycle, as does a cancelled
+// context.
+func (r *Runner) mastodonError(what, uri string, err error, block *time.Time) bool {
 	if se, ok := httpx.IsRateLimited(err); ok {
 		wait := se.RetryAfter
 		if wait <= 0 {
 			wait = 15 * time.Minute
 		}
-		r.mastoBlock = r.now().Add(wait)
-		r.Log.Warn("mastodon rate limit, pausing writes", "what", what, "until", r.mastoBlock.Format(time.RFC3339))
+		*block = r.now().Add(wait)
+		r.Log.Warn("mastodon rate limit, pausing writes", "what", what, "until", block.Format(time.RFC3339))
 		return true
 	}
 	// Shutdown (SIGTERM) cancels the context: not the post's fault, no
@@ -442,12 +473,16 @@ func (r *Runner) send(ctx context.Context, uri string, e *state.Post, d *convert
 	for i := len(e.Mastodon); i < n; i++ {
 		var ids []string
 		if i < len(groups) {
-			for _, f := range groups[i] {
-				id, err := r.upload(ctx, f, lim)
-				if err != nil {
-					return r.fail(uri, e, fmt.Errorf("upload: %w", err))
+			if ids = e.ReuseUploads(i, len(groups[i]), r.now()); ids == nil {
+				for _, f := range groups[i] {
+					id, err := r.upload(ctx, f, lim)
+					if err != nil {
+						return r.fail(uri, e, fmt.Errorf("upload: %w", err))
+					}
+					ids = append(ids, id)
 				}
-				ids = append(ids, id)
+				e.SetUploads(i, ids, r.now())
+				r.save()
 			}
 		}
 		body := ""
@@ -468,6 +503,7 @@ func (r *Runner) send(ctx context.Context, uri string, e *state.Post, d *convert
 			return r.fail(uri, e, fmt.Errorf("status %d/%d: %w", i+1, n, err))
 		}
 		e.Mastodon = append(e.Mastodon, state.Status{ID: st.ID, URL: st.URL})
+		e.DropUploads(i)
 		r.save()
 	}
 	e.Status, e.LastError = state.Posted, ""
@@ -477,7 +513,7 @@ func (r *Runner) send(ctx context.Context, uri string, e *state.Post, d *convert
 }
 
 func (r *Runner) fail(uri string, e *state.Post, err error) bool {
-	if stop := r.mastodonError("post", uri, err); stop {
+	if stop := r.mastodonError("post", uri, err, &r.mastoBlock); stop {
 		r.save()
 		return true
 	}
@@ -592,14 +628,15 @@ func (r *Runner) syncDeletes(ctx context.Context) {
 	for _, uri := range del {
 		p := s.Posts[uri]
 		for len(p.Mastodon) > 0 {
-			if budget == 0 || r.now().Before(r.mastoBlock) {
+			if budget == 0 || r.now().Before(r.deleteBlock) || !r.deleteAllowed() {
 				return
 			}
 			id := p.Mastodon[len(p.Mastodon)-1].ID
 			err := r.M.Delete(ctx, id)
 			budget--
+			r.deletedAt = append(r.deletedAt, r.now())
 			if err != nil && !errors.Is(err, mastodon.ErrNotFound) {
-				if r.mastodonError("delete", uri, err) {
+				if r.mastodonError("delete", uri, err, &r.deleteBlock) {
 					return
 				}
 				break // logged as an error; retried next cycle
